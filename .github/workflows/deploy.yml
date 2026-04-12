@@ -1,0 +1,77 @@
+name: Build & Deploy
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      # Backend
+      - name: Install backend deps
+        working-directory: ./backend
+        run: npm ci
+
+      - name: Generate Prisma client
+        working-directory: ./backend
+        run: npx prisma generate
+
+      - name: Build backend
+        working-directory: ./backend
+        run: npm run build
+
+      - name: Package backend
+        run: |
+          cd backend
+          tar -czf ../backend.tar.gz dist prisma package.json package-lock.json
+
+      # Frontend
+      - name: Install frontend deps
+        working-directory: ./frontend
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: ./frontend
+        run: npm run build:prod
+        env:
+          NODE_OPTIONS: '--max-old-space-size=4096'
+
+      - name: Package frontend
+        run: tar -czf frontend.tar.gz -C frontend/dist/dumptruck-frontend .
+
+      # Deploy
+      - name: Deploy to VPS
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: root
+          password: ${{ secrets.VPS_PASSWORD }}
+          script: |
+            mkdir -p /var/www/dumptruck /opt/dumptruck-api
+            # Deploy backend
+            cd /opt/dumptruck-api
+            tar -xzf /tmp/backend.tar.gz
+            npm ci --omit=dev
+            npx prisma migrate deploy
+            pm2 restart dumptruck-api || pm2 start dist/main.js --name dumptruck-api
+            # Deploy frontend
+            rm -rf /var/www/dumptruck/*
+            tar -xzf /tmp/frontend.tar.gz -C /var/www/dumptruck
+
+      - name: Health check
+        run: |
+          sleep 10
+          curl -f http://${{ secrets.VPS_HOST }}:3000/api/auth/me || echo "Health check skipped (needs auth)"

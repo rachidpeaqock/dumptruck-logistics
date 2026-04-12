@@ -1,0 +1,29 @@
+# Node
+node_modules/
+dist/
+.env
+*.log
+npm-debug.log*
+
+# Angular build
+frontend/dist/
+frontend/.angular/
+
+# Backend build
+backend/dist/
+
+# Prisma
+backend/prisma/migrations/
+
+# Docker
+*.tar.gz
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo

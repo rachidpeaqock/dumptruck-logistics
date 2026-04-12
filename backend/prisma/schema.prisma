@@ -1,0 +1,256 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ────────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  CUSTOMER
+  DRIVER
+  ADMIN
+}
+
+enum TruckType {
+  STANDARD
+  TANDEM
+  SEMI
+  SUPER_DUMP
+}
+
+enum MaterialType {
+  SAND
+  GRAVEL
+  CRUSHED_STONE
+  TOPSOIL
+  FILL_DIRT
+  ASPHALT
+  CONCRETE_DEBRIS
+  DEMOLITION_DEBRIS
+  COAL
+  MULCH
+  OTHER
+}
+
+enum QuantityUnit {
+  TONS
+  CUBIC_METERS
+  LOADS
+}
+
+enum PricingModel {
+  FIXED
+  BIDDING
+}
+
+enum OrderStatus {
+  PENDING
+  BIDDING
+  MATCHED
+  EN_ROUTE_PICKUP
+  AT_PICKUP
+  IN_TRANSIT
+  DELIVERED
+  CONFIRMED
+  CANCELLED
+  DISPUTED
+}
+
+enum BidStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+}
+
+enum TripStatus {
+  ACTIVE
+  COMPLETED
+  DISPUTED
+}
+
+enum SubscriptionPlan {
+  NONE
+  BASIC
+  PRO
+}
+
+// ─── Models ───────────────────────────────────────────────────────────────────
+
+model User {
+  id           String           @id @default(uuid())
+  email        String           @unique
+  phone        String?          @unique
+  passwordHash String
+  name         String
+  avatarUrl    String?
+  role         UserRole         @default(CUSTOMER)
+  plan         SubscriptionPlan @default(NONE)
+  isActive     Boolean          @default(true)
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  driverProfile    DriverProfile?
+  ordersAsCustomer Order[]        @relation("CustomerOrders")
+  bids             Bid[]
+  reviewsGiven     Review[]       @relation("ReviewerUser")
+  reviewsReceived  Review[]       @relation("RevieweeUser")
+  notifications    Notification[]
+
+  @@map("users")
+}
+
+model DriverProfile {
+  id             String    @id @default(uuid())
+  userId         String    @unique
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  truckType      TruckType @default(STANDARD)
+  capacityTons   Float     @default(10)
+  capacityCubicM Float?
+  plateNumber    String?
+  vehicleYear    Int?
+  vehicleModel   String?
+  licenseNumber  String?
+  insuranceExpiry DateTime?
+  isVerified     Boolean   @default(false)
+  isOnline       Boolean   @default(false)
+  currentLat     Float?
+  currentLng     Float?
+  lastLocationAt DateTime?
+  serviceRadiusKm Float    @default(50)
+  rating         Float     @default(0)
+  totalRatings   Int       @default(0)
+  totalTrips     Int       @default(0)
+  totalEarningsUsd Float   @default(0)
+  ordersAsDriver Order[]   @relation("DriverOrders")
+  trips          Trip[]
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@map("driver_profiles")
+}
+
+model Order {
+  id                  String        @id @default(uuid())
+  customerId          String
+  customer            User          @relation("CustomerOrders", fields: [customerId], references: [id])
+  driverId            String?
+  driver              DriverProfile? @relation("DriverOrders", fields: [driverId], references: [id])
+  materialType        MaterialType
+  quantity            Float
+  unit                QuantityUnit  @default(TONS)
+  materialNotes       String?
+  pickupAddress       String
+  pickupLat           Float
+  pickupLng           Float
+  dropoffAddress      String
+  dropoffLat          Float
+  dropoffLng          Float
+  estimatedDistanceKm Float?
+  pricingModel        PricingModel  @default(FIXED)
+  budgetAmount        Float?
+  acceptedPrice       Float?
+  status              OrderStatus   @default(PENDING)
+  scheduledFor        DateTime?
+  isMultiTrip         Boolean       @default(false)
+  tripCount           Int           @default(1)
+  deliveryPhotoUrl    String?
+  deliveryNotes       String?
+  deliveredAt         DateTime?
+  matchedAt           DateTime?
+  pickedUpAt          DateTime?
+  surgeMultiplier     Float         @default(1.0)
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+  bids                Bid[]
+  trip                Trip?
+
+  @@map("orders")
+}
+
+model Bid {
+  id         String    @id @default(uuid())
+  orderId    String
+  order      Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  driverId   String
+  driver     User      @relation(fields: [driverId], references: [id])
+  amount     Float
+  etaMinutes Int?
+  note       String?
+  status     BidStatus @default(PENDING)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@unique([orderId, driverId])
+  @@map("bids")
+}
+
+model Trip {
+  id              String        @id @default(uuid())
+  orderId         String        @unique
+  order           Order         @relation(fields: [orderId], references: [id])
+  driverId        String
+  driver          DriverProfile @relation(fields: [driverId], references: [id])
+  status          TripStatus    @default(ACTIVE)
+  startedAt       DateTime      @default(now())
+  arrivedPickupAt DateTime?
+  loadedAt        DateTime?
+  deliveredAt     DateTime?
+  confirmedAt     DateTime?
+  distanceKm      Float?
+  durationMinutes Int?
+  platformFeeUsd  Float?
+  driverPayoutUsd Float?
+  reviews         Review[]
+
+  @@map("trips")
+}
+
+model Review {
+  id         String   @id @default(uuid())
+  tripId     String
+  trip       Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  reviewerId String
+  reviewer   User     @relation("ReviewerUser", fields: [reviewerId], references: [id])
+  revieweeId String
+  reviewee   User     @relation("RevieweeUser", fields: [revieweeId], references: [id])
+  rating     Int
+  comment    String?
+  isDriver   Boolean
+  createdAt  DateTime @default(now())
+
+  @@map("reviews")
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  body      String
+  type      String
+  data      Json?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@map("notifications")
+}
+
+model PricingZone {
+  id              String   @id @default(uuid())
+  name            String
+  description     String?
+  centerLat       Float
+  centerLng       Float
+  radiusKm        Float
+  surgeMultiplier Float    @default(1.0)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@map("pricing_zones")
+}
