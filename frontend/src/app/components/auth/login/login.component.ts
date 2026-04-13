@@ -49,8 +49,7 @@ import { ToastService } from '../../../services/toast.service';
           </div>
 
           <button type="submit" class="btn btn-primary btn-full btn-lg mt-4" [disabled]="loading()">
-            @if (loading()) { <span class="spinner"></span> } Signing in...
-            @else { Sign In }
+            @if (loading()) { <span class="spinner"></span> Signing in... } @else { Sign In }
           </button>
         </form>
 

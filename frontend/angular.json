@@ -28,6 +28,11 @@
           "configurations": {
             "production": {
               "baseHref": "/dump-truck-app/",
+              "optimization": {
+                "scripts": true,
+                "styles": { "minify": true, "inlineCritical": false },
+                "fonts": { "inline": false }
+              },
               "budgets": [
                 { "type": "initial", "maximumWarning": "1mb", "maximumError": "4mb" },
                 { "type": "anyComponentStyle", "maximumWarning": "10kb", "maximumError": "20kb" }
