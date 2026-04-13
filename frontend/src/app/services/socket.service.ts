@@ -13,6 +13,7 @@ export class SocketService implements OnDestroy {
   connect() {
     if (this.socket?.connected) return;
     this.socket = io(`${environment.wsUrl}/tracking`, {
+      path: environment.wsPath,
       auth: { token: this.auth.token },
     });
     this.socket.on('connect_error', (err) => console.warn('Socket error:', err.message));

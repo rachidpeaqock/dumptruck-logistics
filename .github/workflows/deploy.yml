@@ -1,4 +1,12 @@
-name: Build & Deploy
+name: Build & Deploy — DumpTruck
+
+# ── Required GitHub Actions secrets ────────────────────────────────────────────
+#   VPS_HOST              – VPS IP / hostname  (shared with MafiaCloud)
+#   VPS_PASSWORD          – SSH root password   (shared with MafiaCloud)
+#   DUMPTRUCK_DB_URL      – Full Prisma DATABASE_URL
+#                           e.g. postgresql://mafia:pass@localhost:5432/dumptruckdb
+#   DUMPTRUCK_JWT_SECRET  – Random secret for JWT signing (min 32 chars)
+# ───────────────────────────────────────────────────────────────────────────────
 
 on:
   push:
@@ -7,11 +15,12 @@ on:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -20,7 +29,7 @@ jobs:
             backend/package-lock.json
             frontend/package-lock.json
 
-      # Backend
+      # ── Backend build ───────────────────────────────────────────────────────
       - name: Install backend deps
         working-directory: ./backend
         run: npm ci
@@ -38,40 +47,144 @@ jobs:
           cd backend
           tar -czf ../backend.tar.gz dist prisma package.json package-lock.json
 
-      # Frontend
+      # ── Frontend build ──────────────────────────────────────────────────────
       - name: Install frontend deps
         working-directory: ./frontend
         run: npm ci
 
-      - name: Build frontend
+      - name: Build frontend (base-href /dump-truck-app/)
         working-directory: ./frontend
-        run: npm run build:prod
+        run: npx ng build --configuration production --base-href /dump-truck-app/
         env:
           NODE_OPTIONS: '--max-old-space-size=4096'
 
       - name: Package frontend
-        run: tar -czf frontend.tar.gz -C frontend/dist/dumptruck-frontend .
+        # Angular's application builder outputs browser files in /browser sub-dir
+        run: tar -czf frontend.tar.gz -C frontend/dist/dumptruck-frontend/browser .
 
-      # Deploy
-      - name: Deploy to VPS
-        uses: appleboy/ssh-action@v1
+      # ── Upload artifacts to VPS ─────────────────────────────────────────────
+      - name: Upload backend archive
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: root
+          password: ${{ secrets.VPS_PASSWORD }}
+          source: backend.tar.gz
+          target: /tmp/
+
+      - name: Upload frontend archive
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: root
+          password: ${{ secrets.VPS_PASSWORD }}
+          source: frontend.tar.gz
+          target: /tmp/
+
+      # ── Deploy on VPS ───────────────────────────────────────────────────────
+      - name: Deploy on VPS
+        uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.VPS_HOST }}
           username: root
           password: ${{ secrets.VPS_PASSWORD }}
           script: |
-            mkdir -p /var/www/dumptruck /opt/dumptruck-api
-            # Deploy backend
+            set -e
+
+            # ── PostgreSQL: create dumptruckdb if it doesn't exist ────────────
+            sudo -u postgres psql -tc \
+              "SELECT 1 FROM pg_database WHERE datname='dumptruckdb'" \
+              | grep -q 1 \
+              || sudo -u postgres psql -c "CREATE DATABASE dumptruckdb;"
+
+            # ── Backend ──────────────────────────────────────────────────────
+            mkdir -p /opt/dumptruck-api
             cd /opt/dumptruck-api
             tar -xzf /tmp/backend.tar.gz
             npm ci --omit=dev
-            npx prisma migrate deploy
-            pm2 restart dumptruck-api || pm2 start dist/main.js --name dumptruck-api
-            # Deploy frontend
-            rm -rf /var/www/dumptruck/*
-            tar -xzf /tmp/frontend.tar.gz -C /var/www/dumptruck
 
-      - name: Health check
-        run: |
-          sleep 10
-          curl -f http://${{ secrets.VPS_HOST }}:3000/api/auth/me || echo "Health check skipped (needs auth)"
+            # Write .env (GitHub Actions expands secrets before sending to SSH)
+            cat > .env << 'ENVEOF'
+            DATABASE_URL=${{ secrets.DUMPTRUCK_DB_URL }}
+            REDIS_HOST=127.0.0.1
+            REDIS_PORT=6379
+            JWT_SECRET=${{ secrets.DUMPTRUCK_JWT_SECRET }}
+            CORS_ORIGIN=https://mafiacloud.com
+            PORT=3001
+            WS_PATH=/dump-truck-ws/socket.io
+            ENVEOF
+
+            # Run Prisma migrations
+            DATABASE_URL="${{ secrets.DUMPTRUCK_DB_URL }}" npx prisma migrate deploy
+
+            # Start or restart PM2 process (port 3001 — MafiaCloud uses 3000)
+            pm2 describe dumptruck-backend > /dev/null 2>&1 \
+              && pm2 restart dumptruck-backend \
+              || pm2 start dist/main.js --name dumptruck-backend
+            pm2 save
+
+            # ── Frontend ─────────────────────────────────────────────────────
+            mkdir -p /var/www/dump-truck-app
+            rm -rf /var/www/dump-truck-app/*
+            tar -xzf /tmp/frontend.tar.gz -C /var/www/dump-truck-app
+
+            # ── Nginx: write DumpTruck location blocks to a snippet file ──────
+            mkdir -p /etc/nginx/snippets
+            cat > /etc/nginx/snippets/dumptruck.conf << 'NGINXEOF'
+            # ── DumpTruck App ──────────────────────────────────────────────
+            # Static Angular frontend served from /dump-truck-app/
+            location /dump-truck-app {
+                alias /var/www/dump-truck-app/;
+                index index.html;
+                try_files $uri $uri/ /dump-truck-app/index.html;
+            }
+
+            # REST API proxy  (strips /dump-truck-api prefix → port 3001)
+            location /dump-truck-api/ {
+                proxy_pass         http://127.0.0.1:3001/;
+                proxy_http_version 1.1;
+                proxy_set_header   Host              $host;
+                proxy_set_header   X-Real-IP         $remote_addr;
+                proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+                proxy_set_header   X-Forwarded-Proto $scheme;
+            }
+
+            # WebSocket proxy  (/dump-truck-ws/socket.io → port 3001)
+            location /dump-truck-ws {
+                proxy_pass         http://127.0.0.1:3001;
+                proxy_http_version 1.1;
+                proxy_set_header   Upgrade    $http_upgrade;
+                proxy_set_header   Connection "upgrade";
+                proxy_set_header   Host       $host;
+                proxy_read_timeout 86400;
+            }
+            NGINXEOF
+
+            # Inject include into the mafiacloud nginx site config (idempotent)
+            NGINX_CONF=""
+            for f in /etc/nginx/sites-available/mafiacloud \
+                      /etc/nginx/sites-available/default; do
+              [ -f "$f" ] && NGINX_CONF="$f" && break
+            done
+
+            if [ -n "$NGINX_CONF" ] && \
+               ! grep -q "snippets/dumptruck.conf" "$NGINX_CONF"; then
+              python3 -c "
+            conf = '$NGINX_CONF'
+            with open(conf) as f:
+                txt = f.read()
+            line = '\n    include /etc/nginx/snippets/dumptruck.conf;\n'
+            idx = txt.rfind('}')
+            txt = txt[:idx] + line + txt[idx:]
+            with open(conf, 'w') as f:
+                f.write(txt)
+            print('Injected DumpTruck snippet into', conf)
+            "
+            fi
+
+            nginx -t && systemctl reload nginx
+
+            # ── Cleanup ───────────────────────────────────────────────────────
+            rm -f /tmp/backend.tar.gz /tmp/frontend.tar.gz
+
+            echo "DumpTruck deployment complete — https://mafiacloud.com/dump-truck-app/"
