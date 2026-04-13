@@ -24,15 +24,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
-          cache-dependency-path: |
-            backend/package-lock.json
-            frontend/package-lock.json
 
       # ── Backend build ───────────────────────────────────────────────────────
       - name: Install backend deps
         working-directory: ./backend
-        run: npm ci
+        run: npm install
 
       - name: Generate Prisma client
         working-directory: ./backend
@@ -45,12 +41,12 @@ jobs:
       - name: Package backend
         run: |
           cd backend
-          tar -czf ../backend.tar.gz dist prisma package.json package-lock.json
+          tar -czf ../backend.tar.gz dist prisma package.json
 
       # ── Frontend build ──────────────────────────────────────────────────────
       - name: Install frontend deps
         working-directory: ./frontend
-        run: npm ci
+        run: npm install
 
       - name: Build frontend (base-href /dump-truck-app/)
         working-directory: ./frontend
@@ -59,8 +55,13 @@ jobs:
           NODE_OPTIONS: '--max-old-space-size=4096'
 
       - name: Package frontend
-        # Angular's application builder outputs browser files in /browser sub-dir
-        run: tar -czf frontend.tar.gz -C frontend/dist/dumptruck-frontend/browser .
+        # Angular application builder outputs to dist/.../browser/
+        run: |
+          if [ -d frontend/dist/dumptruck-frontend/browser ]; then
+            tar -czf frontend.tar.gz -C frontend/dist/dumptruck-frontend/browser .
+          else
+            tar -czf frontend.tar.gz -C frontend/dist/dumptruck-frontend .
+          fi
 
       # ── Upload artifacts to VPS ─────────────────────────────────────────────
       - name: Upload backend archive
@@ -101,7 +102,7 @@ jobs:
             mkdir -p /opt/dumptruck-api
             cd /opt/dumptruck-api
             tar -xzf /tmp/backend.tar.gz
-            npm ci --omit=dev
+            npm install --omit=dev
 
             # Write .env (GitHub Actions expands secrets before sending to SSH)
             cat > .env << 'ENVEOF'
@@ -128,60 +129,8 @@ jobs:
             rm -rf /var/www/dump-truck-app/*
             tar -xzf /tmp/frontend.tar.gz -C /var/www/dump-truck-app
 
-            # ── Nginx: write DumpTruck location blocks to a snippet file ──────
-            mkdir -p /etc/nginx/snippets
-            cat > /etc/nginx/snippets/dumptruck.conf << 'NGINXEOF'
-            # ── DumpTruck App ──────────────────────────────────────────────
-            # Static Angular frontend served from /dump-truck-app/
-            location /dump-truck-app {
-                alias /var/www/dump-truck-app/;
-                index index.html;
-                try_files $uri $uri/ /dump-truck-app/index.html;
-            }
-
-            # REST API proxy  (strips /dump-truck-api prefix → port 3001)
-            location /dump-truck-api/ {
-                proxy_pass         http://127.0.0.1:3001/;
-                proxy_http_version 1.1;
-                proxy_set_header   Host              $host;
-                proxy_set_header   X-Real-IP         $remote_addr;
-                proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
-                proxy_set_header   X-Forwarded-Proto $scheme;
-            }
-
-            # WebSocket proxy  (/dump-truck-ws/socket.io → port 3001)
-            location /dump-truck-ws {
-                proxy_pass         http://127.0.0.1:3001;
-                proxy_http_version 1.1;
-                proxy_set_header   Upgrade    $http_upgrade;
-                proxy_set_header   Connection "upgrade";
-                proxy_set_header   Host       $host;
-                proxy_read_timeout 86400;
-            }
-            NGINXEOF
-
-            # Inject include into the mafiacloud nginx site config (idempotent)
-            NGINX_CONF=""
-            for f in /etc/nginx/sites-available/mafiacloud \
-                      /etc/nginx/sites-available/default; do
-              [ -f "$f" ] && NGINX_CONF="$f" && break
-            done
-
-            if [ -n "$NGINX_CONF" ] && \
-               ! grep -q "snippets/dumptruck.conf" "$NGINX_CONF"; then
-              python3 -c "
-            conf = '$NGINX_CONF'
-            with open(conf) as f:
-                txt = f.read()
-            line = '\n    include /etc/nginx/snippets/dumptruck.conf;\n'
-            idx = txt.rfind('}')
-            txt = txt[:idx] + line + txt[idx:]
-            with open(conf, 'w') as f:
-                f.write(txt)
-            print('Injected DumpTruck snippet into', conf)
-            "
-            fi
-
+            # Reload nginx (MafiaCloud's deploy.yml manages the nginx config
+            # and already includes /dump-truck-app, /dump-truck-api/, /dump-truck-ws routes)
             nginx -t && systemctl reload nginx
 
             # ── Cleanup ───────────────────────────────────────────────────────
