@@ -15,6 +15,12 @@ enum UserRole {
   ADMIN
 }
 
+enum AuthProvider {
+  LOCAL
+  GOOGLE
+  FACEBOOK
+}
+
 enum TruckType {
   STANDARD
   TANDEM
@@ -85,12 +91,17 @@ model User {
   id           String           @id @default(uuid())
   email        String           @unique
   phone        String?          @unique
-  passwordHash String
+  passwordHash String?
   name         String
   avatarUrl    String?
   role         UserRole         @default(CUSTOMER)
   plan         SubscriptionPlan @default(NONE)
   isActive     Boolean          @default(true)
+
+  // OAuth (Google, Facebook). Null for email-password accounts.
+  authProvider AuthProvider     @default(LOCAL)
+  providerId   String?
+
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
 
@@ -101,6 +112,7 @@ model User {
   reviewsReceived  Review[]       @relation("RevieweeUser")
   notifications    Notification[]
 
+  @@unique([authProvider, providerId])
   @@map("users")
 }
 

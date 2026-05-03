@@ -19,6 +19,11 @@ export const routes: Routes = [
     loadComponent: () => import('./components/auth/register/register.component').then(m => m.RegisterComponent),
     title: 'Register — DumpTruck',
   },
+  {
+    path: 'oauth-callback',
+    loadComponent: () => import('./components/auth/oauth-callback/oauth-callback.component').then(m => m.OAuthCallbackComponent),
+    title: 'Signing in — DumpTruck',
+  },
 
   // Customer
   {
